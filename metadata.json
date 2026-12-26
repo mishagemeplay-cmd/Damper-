@@ -1,0 +1,6 @@
+{
+  "name": "SO Dumper Studio",
+  "description": "Веб-инструмент для разбора нативных .so (ELF) библиотек в читаемый код, C/C++ заголовки, таблицы символов и строки с интеграцией Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
