@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
+  Download,
   FileCode2,
   Layers,
   Search,
@@ -15,7 +16,9 @@ import { parseElfBuffer } from './lib/elfParser';
 import type { ParsedElf } from './lib/elfParser';
 import {
   APP_AUTHOR,
+  downloadTextFile,
   formatBytes,
+  generateCSharpDump,
   generateJsonReport,
   generateReadableHeader,
 } from './lib/codeGenerator';
@@ -34,9 +37,10 @@ export default function StandaloneApp() {
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<Tab>('code');
-  const [codeFormat, setCodeFormat] = useState<'h' | 'json'>('h');
+  const [codeFormat, setCodeFormat] = useState<'h' | 'cs' | 'json'>('h');
   const [includeInternal, setIncludeInternal] = useState(true);
   const [includeStrings, setIncludeStrings] = useState(true);
+  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
 
   const [symFilter, setSymFilter] = useState<SymbolFilter>('exports');
   const [symQuery, setSymQuery] = useState('');
@@ -92,7 +96,15 @@ export default function StandaloneApp() {
     [elf, includeInternal, includeStrings]
   );
 
+  const csharpCode = useMemo(() => (elf ? generateCSharpDump(elf) : ''), [elf]);
   const jsonCode = useMemo(() => (elf ? generateJsonReport(elf) : ''), [elf]);
+
+  const handleDownloadDampCs = useCallback(() => {
+    if (!csharpCode) return;
+    downloadTextFile('Damp.cs', csharpCode, 'text/plain');
+    setDownloadNotice('Файл Damp.cs сохранён');
+    setTimeout(() => setDownloadNotice((cur) => (cur === 'Файл Damp.cs сохранён' ? null : cur)), 3000);
+  }, [csharpCode]);
 
   const baseName = (elf?.header.fileName || 'library').replace(/\.so(\..*)?$/i, '');
 
@@ -196,7 +208,7 @@ export default function StandaloneApp() {
               </h1>
               <p className="text-xs text-[#94A3B8] mt-2 leading-relaxed">
                 Полный офлайн-разбор ELF32/ELF64 прямо на телефоне: заголовок, секции, сегменты,
-                релокации, деманглинг C++ / JNI, строки и полный дамп в .h.
+                релокации, деманглинг C++ / JNI, строки и полный дамп в .h и Damp.cs.
               </p>
               <button
                 type="button"
@@ -214,22 +226,39 @@ export default function StandaloneApp() {
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="pb-3 border-b border-[#232936] space-y-1">
-              <h1 className="font-mono text-base font-semibold text-white break-all">
-                {elf.header.fileName}
-              </h1>
-              <div className="flex flex-wrap gap-x-2 gap-y-1 text-[11px] font-mono text-[#94A3B8] tabular-nums">
-                <span>{elf.header.elfClass}</span>
-                <span>·</span>
-                <span>{elf.header.machine}</span>
-                <span>·</span>
-                <span>{formatBytes(elf.header.fileSize)}</span>
-                <span>·</span>
-                <span className={elf.header.isStripped ? 'text-[#FBBF24]' : 'text-[#4ADE80]'}>
-                  {elf.header.isStripped ? 'Stripped (.dynsym)' : 'Full (.symtab)'}
-                </span>
+            <div className="pb-3 border-b border-[#232936] flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <h1 className="font-mono text-base font-semibold text-white break-all">
+                  {elf.header.fileName}
+                </h1>
+                <div className="flex flex-wrap gap-x-2 gap-y-1 text-[11px] font-mono text-[#94A3B8] tabular-nums">
+                  <span>{elf.header.elfClass}</span>
+                  <span>·</span>
+                  <span>{elf.header.machine}</span>
+                  <span>·</span>
+                  <span>{formatBytes(elf.header.fileSize)}</span>
+                  <span>·</span>
+                  <span className={elf.header.isStripped ? 'text-[#FBBF24]' : 'text-[#4ADE80]'}>
+                    {elf.header.isStripped ? 'Stripped (.dynsym)' : 'Full (.symtab)'}
+                  </span>
+                </div>
               </div>
+
+              <button
+                type="button"
+                onClick={handleDownloadDampCs}
+                disabled={!csharpCode}
+                className="px-3.5 py-2 text-xs font-medium text-white bg-[#16A34A] hover:bg-[#15803D] rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Скачать Damp.cs</span>
+              </button>
             </div>
+            {downloadNotice && (
+              <div className="px-3 py-2 rounded-lg bg-[#12261B] border border-[#1E4D33] text-xs text-[#86EFAC]">
+                {downloadNotice}
+              </div>
+            )}
 
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 pb-3 border-b border-[#1E2430]">
               <div>
@@ -288,11 +317,11 @@ export default function StandaloneApp() {
             {activeTab === 'code' && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1 p-1 bg-[#13161C] border border-[#232936] rounded-lg">
+                  <div className="flex items-center gap-1 p-1 bg-[#13161C] border border-[#232936] rounded-lg overflow-x-auto">
                     <button
                       type="button"
                       onClick={() => setCodeFormat('h')}
-                      className={`px-3 py-1 text-xs font-medium rounded-md ${
+                      className={`px-3 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                         codeFormat === 'h' ? 'bg-[#232936] text-white' : 'text-[#94A3B8]'
                       }`}
                     >
@@ -300,8 +329,17 @@ export default function StandaloneApp() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => setCodeFormat('cs')}
+                      className={`px-3 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
+                        codeFormat === 'cs' ? 'bg-[#232936] text-white' : 'text-[#94A3B8]'
+                      }`}
+                    >
+                      Damp.cs
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setCodeFormat('json')}
-                      className={`px-3 py-1 text-xs font-medium rounded-md ${
+                      className={`px-3 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                         codeFormat === 'json' ? 'bg-[#232936] text-white' : 'text-[#94A3B8]'
                       }`}
                     >
@@ -332,9 +370,23 @@ export default function StandaloneApp() {
                 </div>
 
                 <CodeViewer
-                  code={codeFormat === 'h' ? headerCode : jsonCode}
-                  fileName={codeFormat === 'h' ? `${baseName}_full.h` : `${baseName}_elf.json`}
-                  language={codeFormat === 'h' ? 'cpp' : 'json'}
+                  code={
+                    codeFormat === 'h'
+                      ? headerCode
+                      : codeFormat === 'cs'
+                        ? csharpCode
+                        : jsonCode
+                  }
+                  fileName={
+                    codeFormat === 'h'
+                      ? `${baseName}_full.h`
+                      : codeFormat === 'cs'
+                        ? 'Damp.cs'
+                        : `${baseName}_elf.json`
+                  }
+                  language={
+                    codeFormat === 'h' ? 'cpp' : codeFormat === 'cs' ? 'csharp' : 'json'
+                  }
                 />
               </div>
             )}

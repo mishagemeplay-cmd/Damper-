@@ -1,10 +1,11 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { Check, ChevronLeft, ChevronRight, Copy, Download, Search, WrapText } from 'lucide-react';
+import { downloadTextFile } from '../lib/codeGenerator';
 
 interface CodeViewerProps {
   code: string;
   fileName: string;
-  language?: 'cpp' | 'json' | 'markdown';
+  language?: 'cpp' | 'csharp' | 'json' | 'markdown';
   extraActions?: React.ReactNode;
 }
 
@@ -17,6 +18,8 @@ const CPP_KEYWORDS = new Set([
   'float', 'double', 'signed', 'unsigned', 'auto', 'typename', 'template', 'using', 'typedef',
   'JNIEXPORT', 'JNICALL', 'JNIEnv', 'jobject', 'jclass', 'jstring', 'jint', 'jlong', 'jboolean',
   'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t', 'int8_t', 'int16_t', 'int32_t', 'int64_t', 'size_t',
+  'internal', 'readonly', 'sealed', 'abstract', 'unsafe', 'string', 'byte', 'object', 'IntPtr',
+  'DllImport', 'EntryPoint', 'System', 'Runtime', 'InteropServices',
 ]);
 
 const LINES_PER_PAGE = 400;
@@ -115,22 +118,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
 
   const handleDownload = () => {
     const mime = language === 'json' ? 'application/json' : language === 'markdown' ? 'text/markdown' : 'text/plain';
-    const bridge = (window as unknown as {
-      AndroidBridge?: { saveFile?: (name: string, data: string, mimeType: string) => void };
-    }).AndroidBridge;
-    if (bridge?.saveFile) {
-      bridge.saveFile(fileName, code, mime);
-      return;
-    }
-    const blob = new Blob([code], { type: `${mime};charset=utf-8` });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    downloadTextFile(fileName, code, mime);
   };
 
   return (
@@ -204,7 +192,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
                     {row.num}
                   </td>
                   <td className={wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}>
-                    {language === 'cpp' ? renderCppLine(row.text, row.num) : row.text}
+                    {language === 'cpp' || language === 'csharp' ? renderCppLine(row.text, row.num) : row.text}
                   </td>
                 </tr>
               ))}

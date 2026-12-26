@@ -4,6 +4,7 @@ import {
   Binary,
   CheckCircle2,
   Cpu,
+  Download,
   FileCode2,
   HardDrive,
   Layers,
@@ -21,7 +22,9 @@ import { parseElfBuffer } from './lib/elfParser';
 import type { ParsedElf } from './lib/elfParser';
 import {
   buildAiPayload,
+  downloadTextFile,
   formatBytes,
+  generateCSharpDump,
   generateJsonReport,
   generateReadableHeader,
 } from './lib/codeGenerator';
@@ -35,7 +38,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 type WorkspaceTab = 'code' | 'symbols' | 'sections' | 'strings' | 'hex';
-type CodeMode = 'auto-header' | 'ai-header' | 'ai-pseudocode' | 'ai-overview' | 'json';
+type CodeMode = 'auto-header' | 'damp-cs' | 'ai-header' | 'ai-pseudocode' | 'ai-overview' | 'json';
 
 const MAX_UPLOAD_BYTES = 120 * 1024 * 1024; // 120 MB safety guard
 
@@ -194,16 +197,19 @@ export default function App() {
         : '',
     [elf, includeInternalInH, includeStringsInH]
   );
+  const csharpDumpCode = useMemo(() => (elf ? generateCSharpDump(elf) : ''), [elf]);
   const jsonReportCode = useMemo(() => (elf ? generateJsonReport(elf) : ''), [elf]);
 
   const activeCodeMeta = useMemo(() => {
     const baseName = (elf?.header.fileName || 'library').replace(/\.so(\..*)?$/i, '');
     if (savedDumpPreview) {
-      const lang: 'cpp' | 'json' | 'markdown' = savedDumpPreview.name.endsWith('.json')
+      const lang: 'cpp' | 'csharp' | 'json' | 'markdown' = savedDumpPreview.name.endsWith('.json')
         ? 'json'
         : savedDumpPreview.name.endsWith('.md')
           ? 'markdown'
-          : 'cpp';
+          : savedDumpPreview.name.endsWith('.cs')
+            ? 'csharp'
+            : 'cpp';
       return {
         fileName: savedDumpPreview.name,
         content: savedDumpPreview.content,
@@ -236,6 +242,13 @@ export default function App() {
           language: 'markdown' as const,
           mimeType: 'text/markdown',
         };
+      case 'damp-cs':
+        return {
+          fileName: 'Damp.cs',
+          content: csharpDumpCode,
+          language: 'csharp' as const,
+          mimeType: 'text/plain',
+        };
       case 'json':
         return {
           fileName: `${baseName}_elf.json`,
@@ -251,7 +264,7 @@ export default function App() {
           mimeType: 'text/plain',
         };
     }
-  }, [elf, savedDumpPreview, codeMode, aiOutputs, autoHeaderCode, jsonReportCode]);
+  }, [elf, savedDumpPreview, codeMode, aiOutputs, autoHeaderCode, csharpDumpCode, jsonReportCode]);
 
   const runAiReconstruct = async (mode: 'header' | 'pseudocode' | 'overview') => {
     if (!elf || !token) return;
@@ -544,19 +557,31 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-1.5 text-xs font-medium text-[#CBD5E1] bg-[#191D26] hover:bg-[#232936] border border-[#2F3748] rounded-md transition-colors whitespace-nowrap"
+                  className="px-3 py-1.5 text-xs font-medium text-[#CBD5E1] bg-[#191D26] hover:bg-[#232936] border border-[#2F3748] rounded-md transition-colors whitespace-nowrap shrink-0"
                 >
                   Другой файл
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    downloadTextFile('Damp.cs', csharpDumpCode, 'text/plain');
+                    showToast('Скачивание Damp.cs...');
+                  }}
+                  disabled={!csharpDumpCode}
+                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#16A34A] hover:bg-[#15803D] rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Скачать Damp.cs</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSaveModalOpen(true)}
                   disabled={!activeCodeMeta.content}
-                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-50"
+                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
                   <span>Сохранить в Drive</span>
@@ -648,6 +673,17 @@ export default function App() {
                       }`}
                     >
                       Полный дамп .h
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCodeMode('damp-cs')}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        codeMode === 'damp-cs'
+                          ? 'bg-[#232936] text-white'
+                          : 'text-[#94A3B8] hover:text-white'
+                      }`}
+                    >
+                      Damp.cs
                     </button>
                     <button
                       type="button"
