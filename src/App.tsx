@@ -28,12 +28,21 @@ import {
   generateJsonReport,
   generateReadableHeader,
 } from './lib/codeGenerator';
+import { detectEngineFromElf } from './lib/engines';
+import type { EngineId } from './lib/engines';
+import {
+  parseUnityIl2Cpp,
+  previewGlobalMetadata,
+} from './lib/il2cppParser';
+import type { MetadataPreviewInfo, ParsedIl2CppDump } from './lib/il2cppParser';
 import { SignedOutView } from './components/SignedOutView';
 import { DriveModal } from './components/DriveModal';
 import { SaveDriveModal } from './components/SaveDriveModal';
 import { CodeViewer } from './components/CodeViewer';
 import { SymbolsPanel } from './components/SymbolsPanel';
 import { HexViewer } from './components/HexViewer';
+import { EngineSelector } from './components/EngineSelector';
+import { UnityDumpPanel } from './components/UnityDumpPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -50,6 +59,7 @@ export default function App() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
+  const [engine, setEngine] = useState<EngineId>('unity');
   const [elf, setElf] = useState<ParsedElf | null>(null);
   const [fileSourceLabel, setFileSourceLabel] = useState<string>('');
   const [savedDumpPreview, setSavedDumpPreview] = useState<{ name: string; content: string } | null>(null);
@@ -57,8 +67,16 @@ export default function App() {
   const [parseError, setParseError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
+  const [metadataBuffer, setMetadataBuffer] = useState<ArrayBuffer | null>(null);
+  const [metadataFileName, setMetadataFileName] = useState<string>('');
+  const [metadataPreview, setMetadataPreview] = useState<MetadataPreviewInfo | null>(null);
+  const [parsingMeta, setParsingMeta] = useState(false);
+  const [il2cppDump, setIl2cppDump] = useState<ParsedIl2CppDump | null>(null);
+  const [generatingIl2cpp, setGeneratingIl2cpp] = useState(false);
+  const [unityError, setUnityError] = useState<string | null>(null);
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('code');
-  const [codeMode, setCodeMode] = useState<CodeMode>('auto-header');
+  const [codeMode, setCodeMode] = useState<CodeMode>('damp-cs');
   const [aiOutputs, setAiOutputs] = useState<Record<string, string>>({});
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -70,10 +88,13 @@ export default function App() {
   const [minStrLen, setMinStrLen] = useState(4);
 
   const [driveModalOpen, setDriveModalOpen] = useState(false);
+  const [driveInitialTab, setDriveInitialTab] = useState<'so' | 'metadata' | 'dumps'>('so');
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [customSavePayload, setCustomSavePayload] = useState<{ fileName: string; content: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const metaInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -132,34 +153,96 @@ export default function App() {
     setAiOutputs({});
   };
 
-  const loadBuffer = useCallback((buffer: ArrayBuffer, name: string, source: string) => {
-    setParseError(null);
-    setAiOutputs({});
-    setAiError(null);
-    setSavedDumpPreview(null);
-    setParsing(true);
+  const loadBuffer = useCallback(
+    (buffer: ArrayBuffer, name: string, source: string) => {
+      setParseError(null);
+      setUnityError(null);
+      setAiOutputs({});
+      setAiError(null);
+      setSavedDumpPreview(null);
+      setIl2cppDump(null);
+      setParsing(true);
 
-    // Defer parsing to next frame so loading indicator renders cleanly
+      // Defer parsing to next frame so loading indicator renders cleanly
+      requestAnimationFrame(() => {
+        try {
+          if (buffer.byteLength > MAX_UPLOAD_BYTES) {
+            throw new Error(`Файл превышает лимит ${formatBytes(MAX_UPLOAD_BYTES)}.`);
+          }
+          const parsed = parseElfBuffer(buffer, name);
+          setElf(parsed);
+          setFileSourceLabel(source);
+          setActiveTab('code');
+          setCodeMode('damp-cs');
+          const detected = detectEngineFromElf(parsed);
+          if (engine === 'native' && detected !== 'native') {
+            setEngine(detected);
+          }
+          if (detected === 'unity' && !metadataPreview) {
+            showToast('Библиотека загружена. Для Unity также загрузите global-metadata.dat');
+          }
+        } catch (err) {
+          setParseError(err instanceof Error ? err.message : 'Ошибка разбора файла.');
+        } finally {
+          setParsing(false);
+        }
+      });
+    },
+    [engine, metadataPreview, showToast]
+  );
+
+  const loadMetadataBuffer = useCallback(
+    (buffer: ArrayBuffer, name: string) => {
+      setUnityError(null);
+      setIl2cppDump(null);
+      setParsingMeta(true);
+      requestAnimationFrame(() => {
+        try {
+          const preview = previewGlobalMetadata(buffer, name);
+          setMetadataBuffer(buffer);
+          setMetadataFileName(name);
+          setMetadataPreview(preview);
+          setEngine('unity');
+          showToast(`Метадата загружена: v${preview.version} (${preview.typesCount} типов)`);
+        } catch (err) {
+          setMetadataBuffer(null);
+          setMetadataPreview(null);
+          setUnityError(err instanceof Error ? err.message : 'Ошибка разбора global-metadata.dat.');
+        } finally {
+          setParsingMeta(false);
+        }
+      });
+    },
+    [showToast]
+  );
+
+  const handleGenerateUnityDump = useCallback(() => {
+    if (!elf || !metadataBuffer) {
+      setUnityError('Для Unity IL2CPP нужно загрузить оба файла: libil2cpp.so и global-metadata.dat.');
+      return;
+    }
+    setUnityError(null);
+    setGeneratingIl2cpp(true);
     requestAnimationFrame(() => {
       try {
-        if (buffer.byteLength > MAX_UPLOAD_BYTES) {
-          throw new Error(`Файл превышает лимит ${formatBytes(MAX_UPLOAD_BYTES)}.`);
-        }
-        const parsed = parseElfBuffer(buffer, name);
-        setElf(parsed);
-        setFileSourceLabel(source);
+        const result = parseUnityIl2Cpp(elf, metadataBuffer, metadataFileName || 'global-metadata.dat');
+        setIl2cppDump(result);
         setActiveTab('code');
-        setCodeMode('auto-header');
+        showToast(`Готов dump.cs: ${result.stats.typesCount} типов, ${result.stats.mappedMethodsCount} RVA`);
       } catch (err) {
-        setParseError(err instanceof Error ? err.message : 'Ошибка разбора файла.');
+        setUnityError(err instanceof Error ? err.message : 'Не удалось собрать Unity dump.cs.');
       } finally {
-        setParsing(false);
+        setGeneratingIl2cpp(false);
       }
     });
-  }, []);
+  }, [elf, metadataBuffer, metadataFileName, showToast]);
 
   const handleLocalFile = (file: File | undefined) => {
     if (!file) return;
+    if (file.name.toLowerCase().includes('metadata') || file.name.toLowerCase().endsWith('.dat')) {
+      handleLocalMetadata(file);
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (reader.result instanceof ArrayBuffer) {
@@ -172,16 +255,37 @@ export default function App() {
     reader.readAsArrayBuffer(file);
   };
 
+  const handleLocalMetadata = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        loadMetadataBuffer(reader.result, file.name);
+      }
+    };
+    reader.onerror = () => {
+      setUnityError('Не удалось прочитать global-metadata.dat.');
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
   const handleOpenDriveSo = async (file: DriveFile) => {
     if (!token) return;
     const buf = await downloadDriveFile(token, file.id);
     loadBuffer(buf, file.name, 'Google Drive');
   };
 
+  const handleOpenDriveMetadata = async (file: DriveFile) => {
+    if (!token) return;
+    const buf = await downloadDriveFile(token, file.id);
+    loadMetadataBuffer(buf, file.name);
+  };
+
   const handleOpenSavedDump = async (file: DriveFile) => {
     if (!token) return;
     const text = await downloadDriveTextFile(token, file.id);
     setElf(null);
+    setIl2cppDump(null);
     setParseError(null);
     setSavedDumpPreview({ name: file.name, content: text });
     showToast(`Открыт сохранённый дамп «${file.name}»`);
@@ -197,7 +301,7 @@ export default function App() {
         : '',
     [elf, includeInternalInH, includeStringsInH]
   );
-  const csharpDumpCode = useMemo(() => (elf ? generateCSharpDump(elf) : ''), [elf]);
+  const csharpDumpCode = useMemo(() => (elf ? generateCSharpDump(elf, engine) : ''), [elf, engine]);
   const jsonReportCode = useMemo(() => (elf ? generateJsonReport(elf) : ''), [elf]);
 
   const activeCodeMeta = useMemo(() => {
@@ -342,6 +446,7 @@ export default function App() {
           type="button"
           onClick={() => {
             setElf(null);
+            setIl2cppDump(null);
             setSavedDumpPreview(null);
             setParseError(null);
           }}
@@ -404,6 +509,16 @@ export default function App() {
           e.target.value = '';
         }}
       />
+      <input
+        ref={metaInputRef}
+        type="file"
+        accept=".dat,.metadata,application/octet-stream"
+        className="hidden"
+        onChange={(e) => {
+          handleLocalMetadata(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
 
       {/* Toast notification */}
       {toast && (
@@ -453,78 +568,165 @@ export default function App() {
               language={activeCodeMeta.language}
             />
           </div>
-        ) : !elf ? (
-          /* Empty state — honest, clean dropzone + Drive loader */
-          <div className="min-h-[calc(100vh-140px)] flex flex-col items-center justify-center">
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOver(false);
-                handleLocalFile(e.dataTransfer.files?.[0]);
-              }}
-              className={`w-full max-w-2xl rounded-xl border border-dashed transition-colors p-10 md:p-14 text-center ${
-                dragOver
-                  ? 'border-[#3B82F6] bg-[#131C2E]'
-                  : 'border-[#2F3748] bg-[#11141B] hover:border-[#3E4960]'
-              }`}
-            >
-              <div className="w-12 h-12 rounded-xl bg-[#191D26] border border-[#232936] flex items-center justify-center mx-auto mb-5">
-                {parsing ? (
-                  <div className="w-5 h-5 border-2 border-[#2F3748] border-t-[#3B82F6] rounded-full animate-spin" />
-                ) : (
-                  <Upload className="w-5 h-5 text-[#60A5FA]" />
+        ) : !elf || (engine === 'unity' && (!il2cppDump || activeTab === 'code')) ? (
+          <div className="space-y-6">
+            <div className="flex flex-col items-center gap-4 text-center pt-2">
+              <div className="space-y-1">
+                <h1 className="font-display text-2xl font-semibold text-white tracking-tight">
+                  Выберите раздел движка
+                </h1>
+                <p className="text-xs text-[#94A3B8]">
+                  Для Unity (IL2CPP) обязательно загрузите оба файла: <span className="font-mono text-[#E6E9EF]">libil2cpp.so</span> и <span className="font-mono text-[#E6E9EF]">global-metadata.dat</span>.
+                </p>
+              </div>
+              <EngineSelector selected={engine} onSelect={setEngine} />
+            </div>
+
+            {engine === 'unity' ? (
+              <div className="space-y-5 max-w-6xl mx-auto">
+                <UnityDumpPanel
+                  elf={elf}
+                  metadataPreview={metadataPreview}
+                  il2cppDump={il2cppDump}
+                  parsingSo={parsing}
+                  parsingMeta={parsingMeta}
+                  generating={generatingIl2cpp}
+                  error={unityError}
+                  onPickSoLocal={() => fileInputRef.current?.click()}
+                  onPickMetaLocal={() => metaInputRef.current?.click()}
+                  onPickSoDrive={() => {
+                    setDriveInitialTab('so');
+                    setDriveModalOpen(true);
+                  }}
+                  onPickMetaDrive={() => {
+                    setDriveInitialTab('metadata');
+                    setDriveModalOpen(true);
+                  }}
+                  onGenerate={handleGenerateUnityDump}
+                  onSaveToDrive={(fileName, content) => {
+                    setCustomSavePayload({ fileName, content });
+                    setSaveModalOpen(true);
+                  }}
+                  onNotify={showToast}
+                />
+
+                {elf && (
+                  <div className="flex items-center gap-1 border-b border-[#232936] overflow-x-auto pt-2">
+                    {[
+                      { id: 'code' as const, label: 'Unity dump.cs', icon: FileCode2 },
+                      { id: 'symbols' as const, label: `Символы (${elf.stats.totalSymbols})`, icon: Layers },
+                      { id: 'sections' as const, label: `Секции (${elf.sections.length})`, icon: Cpu },
+                      { id: 'strings' as const, label: `Строки (${elf.stats.stringsCount})`, icon: Type },
+                      { id: 'hex' as const, label: 'Hex-просмотр', icon: Binary },
+                    ].map((t) => {
+                      const Icon = t.icon;
+                      const active = activeTab === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setActiveTab(t.id)}
+                          className={`px-4 py-2.5 text-xs font-medium inline-flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap shrink-0 -mb-px ${
+                            active
+                              ? 'border-[#3B82F6] text-white'
+                              : 'border-transparent text-[#94A3B8] hover:text-white'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{t.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
-
-              <h1 className="font-display text-2xl font-semibold text-white tracking-tight [text-wrap:balance]">
-                {parsing ? 'Разбор ELF-структуры...' : 'Загрузите библиотеку .so'}
-              </h1>
-              <p className="text-sm text-[#94A3B8] mt-2.5 max-w-md mx-auto leading-relaxed">
-                Перетащите сюда файл <span className="font-mono text-[#E6E9EF]">.so</span> с компьютера
-                или выберите библиотеку из Google Drive. Разбор заголовков, секций, символов и строк
-                выполняется прямо в браузере.
-              </p>
-
-              <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-                <button
-                  type="button"
-                  disabled={parsing}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="px-5 py-2.5 text-xs font-medium text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap disabled:opacity-50"
+            ) : (
+              <div className="flex flex-col items-center justify-center py-4">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOver(true);
+                  }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOver(false);
+                    handleLocalFile(e.dataTransfer.files?.[0]);
+                  }}
+                  className={`w-full max-w-2xl rounded-xl border border-dashed transition-colors p-10 md:p-12 text-center ${
+                    dragOver
+                      ? 'border-[#3B82F6] bg-[#131C2E]'
+                      : 'border-[#2F3748] bg-[#11141B] hover:border-[#3E4960]'
+                  }`}
                 >
-                  <Upload className="w-4 h-4" />
-                  <span>Выбрать файл .so</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={parsing}
-                  onClick={() => setDriveModalOpen(true)}
-                  className="px-5 py-2.5 text-xs font-medium text-[#E6E9EF] bg-[#191D26] hover:bg-[#232936] border border-[#2F3748] rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap disabled:opacity-50"
-                >
-                  <HardDrive className="w-4 h-4 text-[#60A5FA]" />
-                  <span>Выбрать из Google Drive</span>
-                </button>
-              </div>
+                  <div className="w-12 h-12 rounded-xl bg-[#191D26] border border-[#232936] flex items-center justify-center mx-auto mb-5">
+                    {parsing ? (
+                      <div className="w-5 h-5 border-2 border-[#2F3748] border-t-[#3B82F6] rounded-full animate-spin" />
+                    ) : (
+                      <Upload className="w-5 h-5 text-[#60A5FA]" />
+                    )}
+                  </div>
 
-              <div className="mt-8 pt-6 border-t border-[#1E2430] flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-[#64748B]">
-                <span>ELF32 / ELF64</span>
-                <span aria-hidden="true">·</span>
-                <span>AArch64 · ARMv7 · x86_64 · x86</span>
-                <span aria-hidden="true">·</span>
-                <span>Деманглинг C++ и JNI</span>
-                <span aria-hidden="true">·</span>
-                <span>До 120 МБ</span>
+                  <h2 className="font-display text-xl font-semibold text-white tracking-tight">
+                    {parsing
+                      ? 'Разбор ELF-структуры...'
+                      : engine === 'unreal'
+                        ? 'Загрузите libUE4.so / libUnreal.so'
+                        : engine === 'godot'
+                          ? 'Загрузите libgodot_android.so'
+                          : 'Загрузите библиотеку .so'}
+                  </h2>
+                  <p className="text-sm text-[#94A3B8] mt-2 max-w-md mx-auto leading-relaxed">
+                    {engine === 'unreal'
+                      ? 'Раздел Unreal Engine автоматически выделяет маркеры GNames, FNamePool, GUObjectArray, GWorld и формирует дамп в стиле dump.cs.'
+                      : engine === 'godot'
+                        ? 'Раздел Godot выделяет ClassDB, GDScript, Variant и нативные биндинги с адресами RVA и Offset.'
+                        : 'Перетащите файл .so или выберите из Google Drive. Разбор заголовков, секций, символов и строк выполняется прямо в браузере.'}
+                  </p>
+
+                  <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      disabled={parsing}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-5 py-2.5 text-xs font-medium text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>Выбрать файл .so</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={parsing}
+                      onClick={() => {
+                        setDriveInitialTab('so');
+                        setDriveModalOpen(true);
+                      }}
+                      className="px-5 py-2.5 text-xs font-medium text-[#E6E9EF] bg-[#191D26] hover:bg-[#232936] border border-[#2F3748] rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <HardDrive className="w-4 h-4 text-[#60A5FA]" />
+                      <span>Выбрать из Google Drive</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         ) : (
           /* Loaded ELF Workspace */
           <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <EngineSelector selected={engine} onSelect={setEngine} compact />
+              {engine === 'unity' && (
+                <button
+                  type="button"
+                  onClick={() => metaInputRef.current?.click()}
+                  className="px-3 py-1.5 text-xs font-medium text-[#93C5FD] bg-[#131D30] hover:bg-[#192842] border border-[#2A426E] rounded-md whitespace-nowrap shrink-0"
+                >
+                  {metadataPreview ? `Metadata v${metadataPreview.version}` : 'Загрузить global-metadata.dat'}
+                </button>
+              )}
+            </div>
+
             {/* Summary header */}
             <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#232936]">
               <div className="min-w-0 space-y-1.5">
@@ -579,7 +781,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSaveModalOpen(true)}
+                  onClick={() => {
+                    setCustomSavePayload(null);
+                    setSaveModalOpen(true);
+                  }}
                   disabled={!activeCodeMeta.content}
                   className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
@@ -632,7 +837,7 @@ export default function App() {
             {/* Main Workspace Tabs */}
             <div className="flex items-center gap-1 border-b border-[#232936] overflow-x-auto">
               {[
-                { id: 'code' as const, label: 'Читаемый код', icon: FileCode2 },
+                { id: 'code' as const, label: engine === 'unity' ? 'Unity dump.cs' : 'Читаемый код', icon: FileCode2 },
                 { id: 'symbols' as const, label: `Символы (${elf.stats.totalSymbols})`, icon: Layers },
                 { id: 'sections' as const, label: `Секции (${elf.sections.length})`, icon: Cpu },
                 { id: 'strings' as const, label: `Строки (${elf.stats.stringsCount})`, icon: Type },
@@ -1098,8 +1303,10 @@ export default function App() {
       <DriveModal
         open={driveModalOpen}
         token={token}
+        initialTab={driveInitialTab}
         onClose={() => setDriveModalOpen(false)}
         onOpenSoFile={handleOpenDriveSo}
+        onOpenMetadataFile={handleOpenDriveMetadata}
         onOpenSavedDump={handleOpenSavedDump}
         onAuthExpired={handleAuthExpired}
       />
@@ -1107,11 +1314,14 @@ export default function App() {
       <SaveDriveModal
         open={saveModalOpen}
         token={token}
-        defaultFileName={activeCodeMeta.fileName}
-        content={activeCodeMeta.content}
-        mimeType={activeCodeMeta.mimeType}
+        defaultFileName={customSavePayload ? customSavePayload.fileName : activeCodeMeta.fileName}
+        content={customSavePayload ? customSavePayload.content : activeCodeMeta.content}
+        mimeType={customSavePayload ? 'text/plain' : activeCodeMeta.mimeType}
         sourceLibrary={elf?.header.fileName || ''}
-        onClose={() => setSaveModalOpen(false)}
+        onClose={() => {
+          setSaveModalOpen(false);
+          setCustomSavePayload(null);
+        }}
         onSaved={(file) => showToast(`Сохранено в Google Drive: ${file.name}`)}
         onAuthExpired={handleAuthExpired}
       />

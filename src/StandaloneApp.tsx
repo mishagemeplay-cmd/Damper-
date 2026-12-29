@@ -22,8 +22,14 @@ import {
   generateJsonReport,
   generateReadableHeader,
 } from './lib/codeGenerator';
+import { detectEngineFromElf } from './lib/engines';
+import type { EngineId } from './lib/engines';
+import { parseUnityIl2Cpp, previewGlobalMetadata } from './lib/il2cppParser';
+import type { MetadataPreviewInfo, ParsedIl2CppDump } from './lib/il2cppParser';
 import { CodeViewer } from './components/CodeViewer';
 import { HexViewer } from './components/HexViewer';
+import { EngineSelector } from './components/EngineSelector';
+import { UnityDumpPanel } from './components/UnityDumpPanel';
 
 type Tab = 'code' | 'symbols' | 'sections' | 'strings' | 'hex';
 type SymbolFilter = 'exports' | 'imports' | 'func' | 'object' | 'jni' | 'all';
@@ -32,12 +38,21 @@ const MAX_UPLOAD_BYTES = 120 * 1024 * 1024;
 const SYM_PAGE_SIZE = 80;
 
 export default function StandaloneApp() {
+  const [engine, setEngine] = useState<EngineId>('unity');
   const [elf, setElf] = useState<ParsedElf | null>(null);
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
+  const [metadataBuffer, setMetadataBuffer] = useState<ArrayBuffer | null>(null);
+  const [metadataFileName, setMetadataFileName] = useState<string>('');
+  const [metadataPreview, setMetadataPreview] = useState<MetadataPreviewInfo | null>(null);
+  const [parsingMeta, setParsingMeta] = useState(false);
+  const [il2cppDump, setIl2cppDump] = useState<ParsedIl2CppDump | null>(null);
+  const [generatingIl2cpp, setGeneratingIl2cpp] = useState(false);
+  const [unityError, setUnityError] = useState<string | null>(null);
+
   const [activeTab, setActiveTab] = useState<Tab>('code');
-  const [codeFormat, setCodeFormat] = useState<'h' | 'cs' | 'json'>('h');
+  const [codeFormat, setCodeFormat] = useState<'h' | 'cs' | 'json'>('cs');
   const [includeInternal, setIncludeInternal] = useState(true);
   const [includeStrings, setIncludeStrings] = useState(true);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
@@ -51,39 +66,121 @@ export default function StandaloneApp() {
   const [minStrLen, setMinStrLen] = useState(4);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const metaInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleFile = useCallback((file: File | undefined) => {
-    if (!file) return;
-    setParseError(null);
-    setParsing(true);
-    const reader = new FileReader();
-    reader.onload = () => {
-      requestAnimationFrame(() => {
-        try {
-          if (!(reader.result instanceof ArrayBuffer)) {
-            throw new Error('Не удалось прочитать файл.');
-          }
-          if (reader.result.byteLength > MAX_UPLOAD_BYTES) {
-            throw new Error(`Файл превышает лимит ${formatBytes(MAX_UPLOAD_BYTES)}.`);
-          }
-          const parsed = parseElfBuffer(reader.result, file.name);
-          setElf(parsed);
-          setActiveTab('code');
-          setCodeFormat('h');
-          setSymPage(0);
-        } catch (err) {
-          setParseError(err instanceof Error ? err.message : 'Ошибка разбора файла.');
-        } finally {
-          setParsing(false);
-        }
-      });
-    };
-    reader.onerror = () => {
-      setParsing(false);
-      setParseError('Не удалось прочитать выбранный файл.');
-    };
-    reader.readAsArrayBuffer(file);
+  const showNotice = useCallback((msg: string) => {
+    setDownloadNotice(msg);
+    setTimeout(() => setDownloadNotice((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
+
+  const handleMetadataFile = useCallback(
+    (file: File | undefined) => {
+      if (!file) return;
+      setUnityError(null);
+      setIl2cppDump(null);
+      setParsingMeta(true);
+      const reader = new FileReader();
+      reader.onload = () => {
+        requestAnimationFrame(() => {
+          try {
+            if (!(reader.result instanceof ArrayBuffer)) {
+              throw new Error('Не удалось прочитать global-metadata.dat.');
+            }
+            const preview = previewGlobalMetadata(reader.result, file.name);
+            setMetadataBuffer(reader.result);
+            setMetadataFileName(file.name);
+            setMetadataPreview(preview);
+            setEngine('unity');
+            showNotice(`Метадата загружена: v${preview.version} (${preview.typesCount} типов)`);
+          } catch (err) {
+            setMetadataBuffer(null);
+            setMetadataPreview(null);
+            setUnityError(
+              err instanceof Error ? err.message : 'Ошибка разбора global-metadata.dat.'
+            );
+          } finally {
+            setParsingMeta(false);
+          }
+        });
+      };
+      reader.onerror = () => {
+        setParsingMeta(false);
+        setUnityError('Не удалось прочитать global-metadata.dat.');
+      };
+      reader.readAsArrayBuffer(file);
+    },
+    [showNotice]
+  );
+
+  const handleFile = useCallback(
+    (file: File | undefined) => {
+      if (!file) return;
+      if (file.name.toLowerCase().includes('metadata') || file.name.toLowerCase().endsWith('.dat')) {
+        handleMetadataFile(file);
+        return;
+      }
+      setParseError(null);
+      setUnityError(null);
+      setIl2cppDump(null);
+      setParsing(true);
+      const reader = new FileReader();
+      reader.onload = () => {
+        requestAnimationFrame(() => {
+          try {
+            if (!(reader.result instanceof ArrayBuffer)) {
+              throw new Error('Не удалось прочитать файл.');
+            }
+            if (reader.result.byteLength > MAX_UPLOAD_BYTES) {
+              throw new Error(`Файл превышает лимит ${formatBytes(MAX_UPLOAD_BYTES)}.`);
+            }
+            const parsed = parseElfBuffer(reader.result, file.name);
+            setElf(parsed);
+            setActiveTab('code');
+            setCodeFormat('cs');
+            setSymPage(0);
+            const detected = detectEngineFromElf(parsed);
+            if (engine === 'native' && detected !== 'native') {
+              setEngine(detected);
+            }
+            if (detected === 'unity' && !metadataPreview) {
+              showNotice('Для Unity также загрузите global-metadata.dat');
+            }
+          } catch (err) {
+            setParseError(err instanceof Error ? err.message : 'Ошибка разбора файла.');
+          } finally {
+            setParsing(false);
+          }
+        });
+      };
+      reader.onerror = () => {
+        setParsing(false);
+        setParseError('Не удалось прочитать выбранный файл.');
+      };
+      reader.readAsArrayBuffer(file);
+    },
+    [engine, handleMetadataFile, metadataPreview, showNotice]
+  );
+
+  const handleGenerateUnityDump = useCallback(() => {
+    if (!elf || !metadataBuffer) {
+      setUnityError('Для Unity нужны оба файла: libil2cpp.so и global-metadata.dat.');
+      return;
+    }
+    setUnityError(null);
+    setGeneratingIl2cpp(true);
+    requestAnimationFrame(() => {
+      try {
+        const result = parseUnityIl2Cpp(elf, metadataBuffer, metadataFileName || 'global-metadata.dat');
+        setIl2cppDump(result);
+        setActiveTab('code');
+        showNotice(`Готов dump.cs: ${result.stats.typesCount} типов`);
+      } catch (err) {
+        setUnityError(err instanceof Error ? err.message : 'Ошибка сборки Unity dump.cs.');
+      } finally {
+        setGeneratingIl2cpp(false);
+      }
+    });
+  }, [elf, metadataBuffer, metadataFileName, showNotice]);
 
   const headerCode = useMemo(
     () =>
@@ -96,14 +193,13 @@ export default function StandaloneApp() {
     [elf, includeInternal, includeStrings]
   );
 
-  const csharpCode = useMemo(() => (elf ? generateCSharpDump(elf) : ''), [elf]);
+  const csharpCode = useMemo(() => (elf ? generateCSharpDump(elf, engine) : ''), [elf, engine]);
   const jsonCode = useMemo(() => (elf ? generateJsonReport(elf) : ''), [elf]);
 
   const handleDownloadDampCs = useCallback(() => {
     if (!csharpCode) return;
     downloadTextFile('Damp.cs', csharpCode, 'text/plain');
-    setDownloadNotice('Файл Damp.cs сохранён');
-    setTimeout(() => setDownloadNotice((cur) => (cur === 'Файл Damp.cs сохранён' ? null : cur)), 3000);
+    showNotice('Файл Damp.cs сохранён');
   }, [csharpCode]);
 
   const baseName = (elf?.header.fileName || 'library').replace(/\.so(\..*)?$/i, '');
@@ -151,6 +247,7 @@ export default function StandaloneApp() {
           type="button"
           onClick={() => {
             setElf(null);
+            setIl2cppDump(null);
             setParseError(null);
           }}
           className="font-bold text-base tracking-tight text-white whitespace-nowrap shrink-0"
@@ -177,6 +274,15 @@ export default function StandaloneApp() {
           e.target.value = '';
         }}
       />
+      <input
+        ref={metaInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          handleMetadataFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
 
       <main className="flex-1 px-4 py-5 max-w-6xl w-full mx-auto">
         {parseError && (
@@ -193,39 +299,121 @@ export default function StandaloneApp() {
           </div>
         )}
 
-        {!elf ? (
-          <div className="min-h-[calc(100vh-140px)] flex items-center justify-center">
-            <div className="w-full max-w-md rounded-xl border border-dashed border-[#2F3748] bg-[#11141B] p-8 text-center">
-              <div className="w-12 h-12 rounded-xl bg-[#191D26] border border-[#232936] flex items-center justify-center mx-auto mb-4">
-                {parsing ? (
-                  <div className="w-5 h-5 border-2 border-[#2F3748] border-t-[#3B82F6] rounded-full animate-spin" />
-                ) : (
-                  <Upload className="w-5 h-5 text-[#60A5FA]" />
+        {downloadNotice && (
+          <div className="mb-4 px-3 py-2 rounded-lg bg-[#12261B] border border-[#1E4D33] text-xs text-[#86EFAC]">
+            {downloadNotice}
+          </div>
+        )}
+
+        {!elf || (engine === 'unity' && (!il2cppDump || activeTab === 'code')) ? (
+          <div className="space-y-5">
+            <div className="flex flex-col items-center gap-3 text-center">
+              <h1 className="text-lg font-semibold text-white">Выберите движок</h1>
+              <p className="text-xs text-[#94A3B8]">
+                Для Unity (IL2CPP) нужны оба файла: <span className="font-mono text-[#E6E9EF]">libil2cpp.so</span> и <span className="font-mono text-[#E6E9EF]">global-metadata.dat</span>.
+              </p>
+              <EngineSelector selected={engine} onSelect={setEngine} />
+            </div>
+
+            {engine === 'unity' ? (
+              <div className="space-y-4">
+                <UnityDumpPanel
+                  elf={elf}
+                  metadataPreview={metadataPreview}
+                  il2cppDump={il2cppDump}
+                  parsingSo={parsing}
+                  parsingMeta={parsingMeta}
+                  generating={generatingIl2cpp}
+                  error={unityError}
+                  onPickSoLocal={() => fileInputRef.current?.click()}
+                  onPickMetaLocal={() => metaInputRef.current?.click()}
+                  onGenerate={handleGenerateUnityDump}
+                  onNotify={showNotice}
+                />
+
+                {elf && (
+                  <div className="flex items-center gap-1 border-b border-[#232936] overflow-x-auto pt-1">
+                    {[
+                      { id: 'code' as const, label: 'dump.cs', icon: FileCode2 },
+                      { id: 'symbols' as const, label: `Символы (${elf.stats.totalSymbols})`, icon: Layers },
+                      { id: 'sections' as const, label: 'Секции', icon: Cpu },
+                      { id: 'strings' as const, label: 'Строки', icon: Type },
+                      { id: 'hex' as const, label: 'Hex', icon: Binary },
+                    ].map((t) => {
+                      const Icon = t.icon;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setActiveTab(t.id)}
+                          className={`px-3 py-2 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 whitespace-nowrap shrink-0 -mb-px ${
+                            activeTab === t.id
+                              ? 'border-[#3B82F6] text-white'
+                              : 'border-transparent text-[#94A3B8]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{t.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
-              <h1 className="text-xl font-semibold text-white">
-                {parsing ? 'Разбор .so файла...' : 'Загрузите .so библиотеку'}
-              </h1>
-              <p className="text-xs text-[#94A3B8] mt-2 leading-relaxed">
-                Полный офлайн-разбор ELF32/ELF64 прямо на телефоне: заголовок, секции, сегменты,
-                релокации, деманглинг C++ / JNI, строки и полный дамп в .h и Damp.cs.
-              </p>
-              <button
-                type="button"
-                disabled={parsing}
-                onClick={() => fileInputRef.current?.click()}
-                className="mt-6 w-full py-2.5 text-xs font-medium text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg inline-flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Выбрать файл .so</span>
-              </button>
-              <p className="text-[11px] text-[#64748B] mt-5">
-                Автор: {APP_AUTHOR}
-              </p>
-            </div>
+            ) : (
+              <div className="flex items-center justify-center py-4">
+                <div className="w-full max-w-md rounded-xl border border-dashed border-[#2F3748] bg-[#11141B] p-8 text-center">
+                  <div className="w-12 h-12 rounded-xl bg-[#191D26] border border-[#232936] flex items-center justify-center mx-auto mb-4">
+                    {parsing ? (
+                      <div className="w-5 h-5 border-2 border-[#2F3748] border-t-[#3B82F6] rounded-full animate-spin" />
+                    ) : (
+                      <Upload className="w-5 h-5 text-[#60A5FA]" />
+                    )}
+                  </div>
+                  <h2 className="text-lg font-semibold text-white">
+                    {parsing
+                      ? 'Разбор .so файла...'
+                      : engine === 'unreal'
+                        ? 'Загрузите libUE4.so / libUnreal.so'
+                        : engine === 'godot'
+                          ? 'Загрузите libgodot_android.so'
+                          : 'Загрузите .so библиотеку'}
+                  </h2>
+                  <p className="text-xs text-[#94A3B8] mt-2 leading-relaxed">
+                    {engine === 'unreal'
+                      ? 'Выделяет маркеры GNames, FNamePool, GUObjectArray, GWorld и собирает дамп в формате dump.cs.'
+                      : engine === 'godot'
+                        ? 'Выделяет ClassDB, GDScript, Variant и нативные биндинги с RVA и Offset.'
+                        : 'Полный офлайн-разбор ELF32/ELF64 прямо на телефоне: секции, сегменты, релокации, деманглинг C++ / JNI и dump.cs / .h.'}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={parsing}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="mt-6 w-full py-2.5 text-xs font-medium text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Выбрать файл .so</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <EngineSelector selected={engine} onSelect={setEngine} compact />
+              {engine === 'unity' && (
+                <button
+                  type="button"
+                  onClick={() => metaInputRef.current?.click()}
+                  className="px-3 py-1.5 text-xs font-medium text-[#93C5FD] bg-[#131D30] border border-[#2A426E] rounded-md whitespace-nowrap shrink-0"
+                >
+                  {metadataPreview ? `Metadata v${metadataPreview.version}` : 'Загрузить metadata'}
+                </button>
+              )}
+            </div>
+
             <div className="pb-3 border-b border-[#232936] flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
                 <h1 className="font-mono text-base font-semibold text-white break-all">
@@ -254,11 +442,6 @@ export default function StandaloneApp() {
                 <span>Скачать Damp.cs</span>
               </button>
             </div>
-            {downloadNotice && (
-              <div className="px-3 py-2 rounded-lg bg-[#12261B] border border-[#1E4D33] text-xs text-[#86EFAC]">
-                {downloadNotice}
-              </div>
-            )}
 
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 pb-3 border-b border-[#1E2430]">
               <div>

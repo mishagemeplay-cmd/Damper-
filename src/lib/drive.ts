@@ -61,6 +61,25 @@ export async function listDriveSoFiles(token: string, search = ''): Promise<Driv
   return data.files ?? [];
 }
 
+export async function listDriveMetadataFiles(token: string, search = ''): Promise<DriveFile[]> {
+  const parts = ["trashed = false", "mimeType != 'application/vnd.google-apps.folder'"];
+  const trimmed = search.trim();
+  if (trimmed) {
+    parts.push(`name contains '${escapeQueryString(trimmed)}'`);
+  } else {
+    parts.push("(name contains 'metadata' or name contains '.dat')");
+  }
+  const q = encodeURIComponent(parts.join(' and '));
+  const fields = encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,appProperties)');
+  const resp = await checkResponse(
+    await fetch(`${DRIVE_API}/files?q=${q}&fields=${fields}&pageSize=50&orderBy=modifiedTime desc`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  );
+  const data = (await resp.json()) as { files?: DriveFile[] };
+  return data.files ?? [];
+}
+
 export async function listSavedDumps(token: string): Promise<DriveFile[]> {
   const q = encodeURIComponent("trashed = false and appProperties has { key='app' and value='elfdump' }");
   const fields = encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,appProperties)');

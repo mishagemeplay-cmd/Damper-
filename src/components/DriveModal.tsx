@@ -11,6 +11,7 @@ import {
 import {
   DriveAuthError,
   deleteDriveFile,
+  listDriveMetadataFiles,
   listDriveSoFiles,
   listSavedDumps,
 } from '../lib/drive';
@@ -21,8 +22,10 @@ import { ConfirmModal } from './ConfirmModal';
 interface DriveModalProps {
   open: boolean;
   token: string;
+  initialTab?: 'so' | 'metadata' | 'dumps';
   onClose: () => void;
   onOpenSoFile: (file: DriveFile) => Promise<void>;
+  onOpenMetadataFile?: (file: DriveFile) => Promise<void>;
   onOpenSavedDump: (file: DriveFile) => Promise<void>;
   onAuthExpired: () => void;
 }
@@ -30,12 +33,14 @@ interface DriveModalProps {
 export const DriveModal: React.FC<DriveModalProps> = ({
   open,
   token,
+  initialTab = 'so',
   onClose,
   onOpenSoFile,
+  onOpenMetadataFile,
   onOpenSavedDump,
   onAuthExpired,
 }) => {
-  const [tab, setTab] = useState<'so' | 'dumps'>('so');
+  const [tab, setTab] = useState<'so' | 'metadata' | 'dumps'>(initialTab);
   const [search, setSearch] = useState('');
   const [files, setFiles] = useState<DriveFile[]>([]);
   const [loading, setLoading] = useState(false);
@@ -52,7 +57,9 @@ export const DriveModal: React.FC<DriveModalProps> = ({
       const result =
         tab === 'so'
           ? await listDriveSoFiles(token, search)
-          : await listSavedDumps(token);
+          : tab === 'metadata'
+            ? await listDriveMetadataFiles(token, search)
+            : await listSavedDumps(token);
       setFiles(result);
     } catch (err) {
       if (err instanceof DriveAuthError) {
@@ -67,6 +74,12 @@ export const DriveModal: React.FC<DriveModalProps> = ({
 
   useEffect(() => {
     if (open) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (open) {
       fetchFiles();
     }
   }, [open, tab, fetchFiles]);
@@ -77,6 +90,8 @@ export const DriveModal: React.FC<DriveModalProps> = ({
     try {
       if (tab === 'so') {
         await onOpenSoFile(file);
+      } else if (tab === 'metadata' && onOpenMetadataFile) {
+        await onOpenMetadataFile(file);
       } else {
         await onOpenSavedDump(file);
       }
@@ -140,7 +155,7 @@ export const DriveModal: React.FC<DriveModalProps> = ({
           </div>
 
           <div className="px-5 py-3 border-b border-[#232936] flex flex-wrap items-center justify-between gap-3 bg-[#101319]">
-            <div className="flex items-center gap-1 p-1 bg-[#191D26] rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-[#191D26] rounded-lg overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setTab('so')}
@@ -152,6 +167,19 @@ export const DriveModal: React.FC<DriveModalProps> = ({
               >
                 Библиотеки .so
               </button>
+              {onOpenMetadataFile && (
+                <button
+                  type="button"
+                  onClick={() => setTab('metadata')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    tab === 'metadata'
+                      ? 'bg-[#283142] text-white'
+                      : 'text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  Метадата (.dat)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setTab('dumps')}
@@ -166,7 +194,7 @@ export const DriveModal: React.FC<DriveModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-xs">
-              {tab === 'so' && (
+              {(tab === 'so' || tab === 'metadata') && (
                 <form
                   className="relative flex-1"
                   onSubmit={(e) => {
@@ -218,12 +246,16 @@ export const DriveModal: React.FC<DriveModalProps> = ({
                 <div className="text-sm font-medium text-[#CBD5E1]">
                   {tab === 'so'
                     ? 'Файлы .so в Google Drive не найдены'
-                    : 'Сохранённых дампов пока нет'}
+                    : tab === 'metadata'
+                      ? 'Файлы global-metadata.dat не найдены'
+                      : 'Сохранённых дампов пока нет'}
                 </div>
                 <p className="text-xs text-[#64748B] max-w-sm mx-auto">
                   {tab === 'so'
                     ? 'Загрузите .so библиотеку на ваш Google Drive или используйте поиск по другому имени файла.'
-                    : 'Откройте любую .so библиотеку и нажмите «Сохранить в Drive», чтобы сохранить дамп.'}
+                    : tab === 'metadata'
+                      ? 'Загрузите global-metadata.dat (Unity IL2CPP) на ваш Google Drive или найдите файл по имени.'
+                      : 'Откройте любую .so библиотеку и нажмите «Сохранить в Drive», чтобы сохранить дамп.'}
                 </p>
               </div>
             ) : (
